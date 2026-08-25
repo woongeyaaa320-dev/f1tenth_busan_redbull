@@ -155,7 +155,12 @@ local_obstacle_planner_node:
     dynamic_obstacle_enabled: false
     opponent_odom_topic: "/opp_racecar/odom"
     dynamic_obstacle_timeout: 0.50
-    dynamic_obstacle_radius: 0.20
+    # Head-to-Head: the opponent is a full-size car (same 0.58 x 0.31 m
+    # footprint as ego), not a small prop. 0.20 m undersized it -- half the
+    # vehicle's own diagonal (sqrt(0.29^2 + 0.155^2)) is the smallest circle
+    # that still bounds the whole rectangle regardless of the opponent's
+    # unknown relative heading.
+    dynamic_obstacle_radius: 0.33
     # How far ahead the constant-velocity model is trusted.
     dynamic_prediction_time: 1.5
     # Extra swept-footprint margin (m) per second of prediction, covering the

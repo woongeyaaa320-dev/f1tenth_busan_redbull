@@ -69,7 +69,9 @@ bridge:
     # Static-obstacle experiments. A negative seed chooses fresh randomness
     # for every placement; use a non-negative seed for reproducible runs.
     random_obstacles_enabled: false
-    random_obstacle_count: 2
+    # Head-to-Head rule: 3 static obstacles are present for the first 10
+    # laps (removed once either car passes lap 10), not 2.
+    random_obstacle_count: 3
     random_obstacle_seed: -1
     randomize_obstacles_on_reset: false
     randomize_obstacles_on_lap: true

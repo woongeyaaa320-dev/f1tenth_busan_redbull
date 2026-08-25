@@ -268,21 +268,33 @@ def _launch_setup(context, catalog_path, vehicle_path):
     opponent_start_offset = float(
         LaunchConfiguration('opponent_start_offset').perform(context))
 
-    if track.get('start') == 'raceline':
+    start_pose_arg = LaunchConfiguration('start_pose').perform(context)
+    if start_pose_arg != 'auto':
+        start_x, start_y, start_yaw = (
+            float(value) for value in start_pose_arg.split(','))
+        start_index, raceline_geometry = None, None
+    elif track.get('start') == 'raceline':
         start_x, start_y, start_yaw, start_index, raceline_geometry = (
             _raceline_start_pose_and_index(waypoint_csv))
     else:
         start_x, start_y, start_yaw = track['start']
         start_index, raceline_geometry = None, None
 
+    opponent_start_pose_arg = LaunchConfiguration(
+        'opponent_start_pose').perform(context)
     if opponent_enabled:
-        if raceline_geometry is None:
-            # A fixed track['start'] pose has no raceline index to offset
-            # from. Fall back to the raceline's own point 0 in that case.
-            raceline_geometry = _load_raceline_geometry(waypoint_csv)
-            start_index = 0
-        opp_start_x, opp_start_y, opp_start_yaw = _raceline_pose_forward_of(
-            raceline_geometry, start_index, opponent_start_offset)
+        if opponent_start_pose_arg != 'auto':
+            opp_start_x, opp_start_y, opp_start_yaw = (
+                float(value) for value in opponent_start_pose_arg.split(','))
+        else:
+            if raceline_geometry is None:
+                # A fixed start pose has no raceline index to offset from.
+                # Fall back to the raceline's own point 0 in that case.
+                raceline_geometry = _load_raceline_geometry(waypoint_csv)
+                start_index = 0
+            opp_start_x, opp_start_y, opp_start_yaw = (
+                _raceline_pose_forward_of(
+                    raceline_geometry, start_index, opponent_start_offset))
 
     common = {
         'map_path': os.path.join(
@@ -480,7 +492,25 @@ def generate_launch_description():
             'opponent_start_offset', default_value='3.0',
             description=(
                 'Metres ahead of the ego start pose, along the raceline, '
-                'where the opponent spawns'),
+                'where the opponent spawns; ignored if opponent_start_pose '
+                'is set'),
+        ),
+        DeclareLaunchArgument(
+            'start_pose', default_value='auto',
+            description=(
+                'Override ego start pose as "x,y,yaw"; auto uses the '
+                'raceline-computed start. Head-to-Head: obstacle placement '
+                'validates clearance against this pose at launch time, so '
+                'the fixed race start must be set here rather than moved '
+                'after the fact -- a post-launch reset does not retroactively '
+                'protect the new pose from already-placed obstacles.'),
+        ),
+        DeclareLaunchArgument(
+            'opponent_start_pose', default_value='auto',
+            description=(
+                'Override opponent start pose as "x,y,yaw"; auto uses '
+                'opponent_start_offset forward of the ego start along the '
+                'raceline'),
         ),
         DeclareLaunchArgument('rviz', default_value='true'),
         OpaqueFunction(
