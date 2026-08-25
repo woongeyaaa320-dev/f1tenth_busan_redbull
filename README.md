@@ -203,3 +203,105 @@ PYTHONPATH="$PWD:$PWD/algorithms/planning:$PWD/algorithms/control" \
   test/test_static_obstacles.py \
   algorithms/planning/test/test_local_planner_core.py
 ```
+
+## 변경 이력
+
+날짜순으로, 언제/왜/어느 파일의 어느 부분을 어떻게 바꿨는지 정리합니다.
+자세한 근거와 재현 과정은 각 커밋 메시지에 그대로 남아있습니다
+(`git log --format="%H %ci %s"`).
+
+### 2026-08-24 18:33 — 동적(움직이는) 장애물 회피 추가
+**왜**: 2대가 동시에 주행할 때 상대 차량을 피할 수 있어야 함(Head-to-Head 대비).
+- `algorithms/planning/planning/local_obstacle_planner_node.py`: 상대 차량의
+  odometry를 등속도 예측하여 Frenet 스윕 영역으로 매 계획 주기마다 즉시
+  반영하는 동적 장애물 트래킹 추가. 마진/탐지거리/속도제한이 접근속도에
+  비례해서 커짐 (`dynamic_*` 파라미터).
+- `algorithms/control/control/opponent_driver_node.py` (신규): 상대 차량을
+  레이싱라인으로 등속 주행시키는 최소 구현(pure-pursuit).
+- `algorithms/f1tenth_bringup/launch/autonomy.launch.py`,
+  `launch/gym_bridge_launch.py`: `opponent`/`opponent_speed`/
+  `opponent_start_offset`, `num_agent` 인자 추가.
+- `config/sim.yaml`: `obstacle_width` 0.12→0.20 (정사각형 20x20cm 장애물).
+- **미해결로 남긴 이슈**: 상대 차량 본체가 정적 장애물용 스캔 클러스터
+  트래커에도 잡혀서, 지나칠 때 0.1~0.2초마다 새 트랙 ID가 생기고 좌우
+  판정이 순간적으로 뒤집히는 문제 발견 (뒤에 원시 클러스터 반영/사전감속
+  작업으로 완화됨).
+
+### 2026-08-25 10:35 — 정적 장애물 회피 마진 버그 수정
+**왜**: `obstacle_seed=42`에서 매번 첫 장애물과 충돌. 이전 세션에서
+`obstacle_width`를 0.12→0.20으로 키웠는데 관련 반경/여유값을 안 맞춰서 발생.
+- `algorithms/planning/config/params.yaml`: `obstacle_default_radius`
+  0.11→0.13, `obstacle_max_radius` 0.12→0.15 (새 정사각형 장애물의 실제
+  외접원 반경 ~0.1414m보다 작았음). `vehicle_clearance_radius` 0.17→0.22m
+  (실제 차량 반폭 0.155m 기준 여유가 1.5cm뿐이었음). `minimum_required_clearance`
+  0.04m 신설.
+- `algorithms/planning/planning/local_obstacle_planner_node.py`:
+  `candidate_is_safe()`가 `surface_points` 있을 때 반경-원 검사를
+  생략하던 것을 항상 같이 검사하도록 수정 (물체가 처음엔 일부만 보여서
+  발생). `minimum_required_clearance`를 명시적 통과 기준으로 추가
+  (기존엔 0mm 초과면 통과 — 이론상 2mm 여유짜리 경로도 실제로 커맨드됨).
+
+### 2026-08-25 10:57 — 시뮬레이터 CycloneDDS로 전환
+**왜**: 실차(f1tenth-onboard)가 CycloneDDS로 바뀌어서, 노트북에서 실차와
+같은 ROS 그래프(`ROS_DOMAIN_ID=30`)를 와이파이로 공유해 RViz/진단을 보려면
+동일 DDS가 필요함.
+- `Dockerfile`: `ros-humble-rmw-cyclonedds-cpp` 추가 (재빌드 필요).
+- `docker-compose.yml`: `.env`의 `CYCLONEDDS_NETWORK_INTERFACE`(노트북마다
+  다른 와이파이 인터페이스명)를 안 넣으면 명시적으로 실패하도록 처리.
+- `.env.example` 신규, `usage.md` 안내 추가.
+
+### 2026-08-25 13:10 — L1 lookahead 하한 상향, 장애물 3랩마다 재배치
+**왜**: 2.0m/s에서 코너/회피 시 조향이 계속 좌우로 흔들리는 문제(조향
+한계값에 반복적으로 부딪힘) 재현.
+- `algorithms/control/control/unicorn_l1_node.py`: `t_clip_min` 0.70→1.00m.
+  실측 텔레메트리로 "적응형" L1 거리 공식이 2.0m/s에서는 거의 항상 0.70m
+  바닥에 붙어있던 것(=사실상 고정 0.70m)을 확인, 이게 과잉조향의 원인이었음.
+- `f1tenth_gym_ros/gym_bridge.py`, `config/sim.yaml`: 장애물이 매 랩마다
+  재배치되던 것을 `randomize_obstacles_lap_interval`(기본 3)로 N랩마다
+  한 번만 바뀌도록 변경.
+
+### 2026-08-25 13:55 — 장애물 여유값·L1 하한을 속도에 비례하게
+**왜**: 2.0m/s에서 검증한 마진/하한이 3.0m/s로 올리자 다시 깨짐(같은
+`obstacle_seed=43` 장애물과 충돌). 원인: 추종 오차와 필요 여유가 속도에
+비례해서 커지는데, 곡률 기반 동적 속도제한도 고정값 마진도 이걸 반영 안 함.
+- `algorithms/planning/planning/local_obstacle_planner_node.py` +
+  `config/params.yaml`: `effective_obstacle_margin()`에
+  `speed_clearance_gain * max(0, 속도-기준속도)` 항 추가 (baseline=2.0,
+  gain=0.15).
+- `algorithms/control/control/unicorn_l1_node.py`: `t_clip_min`도 동일하게
+  `t_clip_min_speed_gain`(0.4) 비례항 추가.
+
+### 2026-08-25 15:50 — 코너별 횡G 분리, 사전감속, 통과폭 현실화
+**왜**: 트랙 전체에 횡G 상수 하나만 쓰면 "급코너에서 안전"과 "완만한
+구간에서 빠름"을 동시에 만족 못 함. 5.0m/s에서 반복 재현: 완만한 구간은
+문제없는데 급코너 구간에서 충돌.
+- `algorithms/control/control/unicorn_l1_node.py`,
+  `algorithms/planning/planning/local_obstacle_planner_node.py`: 지점의
+  실제 곡률에 따라 `tight_lateral_acceleration`↔`max_lateral_acceleration`
+  사이를 보간하는 `curvature_scaled_lateral_limit()` 추가 (트랙 좌표
+  하드코딩 없이 곡률만으로 판단).
+- `local_obstacle_planner_node.py`: 벽 여유 판정(`minimum_required_clearance`)
+  도 장애물 여유처럼 속도에 비례하게 확장. 죽어있던 `aeb_critical_reaction_time`
+  파라미터를 실제로 연결해서, 이미 겹친 상태가 확인 프레임 수만큼 지속되면
+  즉시 정지하도록 수정. **새로 추가한 사전감속**: 확정된 회피 경로가 없어도
+  (탐색 중이거나 미확인 장애물이어도) 남은 거리 기반으로 속도를 연속적으로
+  낮추는 로직 신설 (AEB 제동거리 공식과 동일한 형태를 상시 적용) — 경로가
+  확정되면 다시 풀림.
+- `config/sim.yaml`: 장애물 통과 가능폭(`obstacle_passage_offset/radius`)을
+  차량 반폭 수준에서 실전 대회 수준의 여유 있는 폭으로 확대.
+
+### 2026-08-25 17:23 — Head-to-Head 환경 구성
+**왜**: 본격적인 Head-to-Head(2대 동시 주행, 정적 장애물 3개, 10랩 시점에
+장애물 제거, 20랩 승부) 준비 시작.
+- `algorithms/f1tenth_bringup/launch/autonomy.launch.py`: `start_pose`/
+  `opponent_start_pose`("x,y,yaw") 오버라이드 신규 — 대회 고정 출발선은
+  런치 시점부터 지정해야 함(장애물 배치가 그 시점 위치 기준으로 여유를
+  검증하기 때문에, 런치 후에 위치만 옮기면 보호가 안 됨).
+- `algorithms/planning/config/params.yaml`: `dynamic_obstacle_radius`
+  0.20→0.33m (상대 차량이 우리와 같은 실제 차체 크기인데 작은 소품
+  기준값이 적용되고 있었음).
+- `config/sim.yaml`: `random_obstacle_count` 2→3.
+- `launch/gym_bridge.rviz`: 상대 차량 3D 모델이 안 보이고 라이다 점으로만
+  보이던 문제 — `/opp_robot_description` RobotModel 디스플레이 추가.
+  `launch/opp_racecar.xacro`: 상대 차량 색상을 진짜 빨강(1,0,0)으로
+  (기존엔 주황에 가까웠음).
