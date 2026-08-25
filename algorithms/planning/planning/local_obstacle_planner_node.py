@@ -374,6 +374,8 @@ class LocalObstaclePlannerNode(Node):
         self.latest_scan_generation = 0
         self.last_aeb_scan_generation = -1
         self.aeb_detection_count = 0
+        self.recently_braking = False
+        self.recently_critical_stop = False
         self.aeb_stop_first_seen = None
         self.tracked_obstacles = []
         self.next_obstacle_id = 0
@@ -775,6 +777,32 @@ class LocalObstaclePlannerNode(Node):
                 self.obstacle_match_distance,
                 self.obstacle_memory))
 
+    def margin_reference_speed(self):
+        """Return the speed to use for speed-scaled margin/clearance terms.
+
+        Normally just the current measured speed. But while the vehicle is
+        actively being braked by AEB or an infeasible-path stop
+        (self.recently_braking, set from the previous plan() cycle's
+        stop.data), the *measured* speed only catches up to the real
+        deceleration one cycle at a time -- the margin/clearance floor
+        stays inflated for the fraction of a second it takes the speed
+        reading itself to fall, even though the vehicle is already
+        braking hard and will genuinely need less margin very soon. Using
+        the speed expected after one reaction-time window of that
+        deceleration lets a candidate relax (and potentially become
+        acceptable) as fast as the braking itself does, instead of lagging
+        behind it -- the same logic AEB's own stopping-distance formula
+        already applies to distance, applied here to the margin it gates.
+        One planning cycle of lag (used, not the current cycle's not-yet-
+        computed stop state) is a small price for this at 20Hz.
+        """
+        if not self.recently_braking:
+            return self.speed
+        decel = (
+            self.aeb_deceleration if self.recently_critical_stop
+            else self.planning_deceleration)
+        return max(0.0, self.speed - decel * self.planning_reaction_time)
+
     def effective_obstacle_margin(self, obstacle):
         """Return the safety margin to use for this specific obstacle.
 
@@ -790,7 +818,8 @@ class LocalObstaclePlannerNode(Node):
         margin = (
             self.obstacle_margin
             + self.speed_clearance_gain * max(
-                0.0, self.speed - self.speed_clearance_baseline))
+                0.0,
+                self.margin_reference_speed() - self.speed_clearance_baseline))
         if obstacle.get('dynamic'):
             closing_speed = max(0.0, float(obstacle.get('closing_speed', 0.0)))
             margin += self.dynamic_margin_gain * closing_speed
@@ -808,8 +837,11 @@ class LocalObstaclePlannerNode(Node):
         moment it barely cleared the fixed 0.04m floor -- real tracking
         error at that speed was enough to still clip the wall.
         """
-        return self.minimum_required_clearance + self.speed_clearance_gain * max(
-            0.0, self.speed - self.speed_clearance_baseline)
+        return (
+            self.minimum_required_clearance
+            + self.speed_clearance_gain * max(
+                0.0,
+                self.margin_reference_speed() - self.speed_clearance_baseline))
 
     def _frenet_extent(self, points):
         """Project a set of XY points into this obstacle's local Frenet frame.
@@ -1539,6 +1571,10 @@ class LocalObstaclePlannerNode(Node):
             self.aeb_detection_count >= self.aeb_confirmation_frames
             or stop_elapsed >= self.aeb_critical_reaction_time)
         stop.data = bool(critical_stop or not feasible)
+        # Read by margin_reference_speed() next cycle -- see its docstring
+        # for why a one-cycle lag here is fine.
+        self.recently_braking = bool(stop.data)
+        self.recently_critical_stop = bool(critical_stop)
         self.stop_pub.publish(stop)
         self.avoidance_pub.publish(avoidance)
         speed_limit = self.maximum_planning_speed

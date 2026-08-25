@@ -145,7 +145,15 @@ local_obstacle_planner_node:
     gentle_curvature_threshold: 0.15
     tight_curvature_threshold: 0.55
     candidate_curvature_weight: 0.35
-    candidate_clearance_weight: 0.10
+    # Reproduced on busan at speed=5.0m/s: a fixed obstacle+corner pinch
+    # (seed=1346457519, obstacle near x=5.35,y=0.93) repeatedly collided
+    # even though a candidate with 0.08-0.13m of wall clearance existed a
+    # few cycles earlier -- deviation_cost (candidates differ by tens of
+    # cm) dominated this term's old weight (0.10 * clearance capped at
+    # 1.0m contributes at most 0.10 to the score), so a marginally-closer
+    # but thinner-margin candidate kept winning instead. Raised so a real
+    # clearance advantage reliably outweighs a small deviation difference.
+    candidate_clearance_weight: 0.50
     curvature_percentile: 85.0
 
     # Dynamic (moving) obstacle tracking, off by default. Enabled by
